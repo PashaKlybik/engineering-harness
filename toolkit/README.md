@@ -54,3 +54,78 @@ python3 -B -m unittest -v toolkit.test_toolkit
 | Digest | SHA-256 канонических байтов, 64 строчных hex-цифры. В конверте хешируется только `body`, а его версия проверяется отдельно. Digest политики покрывает весь объект `policy`, реестр `issued` сверяется отдельно. Перенос строки CLI вне канонических байтов и не входит в digest. |
 
 Python сериализует допустимый домен через `json.dumps` с `ensure_ascii=False`, `sort_keys=True` и `separators=(",", ":")`. Этот профиль задаёт собственный порядок Unicode и собственный числовой домен. Изменения правил канонизации, схемы или условий допуска требуют пересмотра версии.
+
+## Переносимое ручное ревью
+
+Запускайте команды из корня репозитория. Для подписи и проверки нужен OpenSSH с поддержкой `ssh-keygen -Y` и ключ Ed25519. Оператор передаёт два доверенных JSON v1 из своего источника. `--context` задаёт идентификатор проекта, полный Git OID, ревизию задания, авторов и участников изменений, назначенного ревьюера и ответственного за подтверждение, обязательный охват и окно срока. Для всех лиц используйте стабильные канонические идентификаторы из одного пространства имён. Идентификатор начинается со строчной латинской буквы или цифры и может содержать также `.`, `_`, `:` и `-`. Перед сборкой контекста сведите все псевдонимы и варианты написания одного лица к одному неизменяемому ID. В `--keys` ответственный связан с ролью `review-approver` и открытым ключом. Удалите запись из доверенного реестра, чтобы удержать допуск после отзыва ключа.
+
+1. Запустите `review-template --context context.json` и сохраните stdout в `report.json`. Toolkit подставит проект, точный коммит, SHA-256 контекста и начальный список проверок по охвату.
+2. Заполните только объект `review`. Для каждого пункта `scope` укажите хотя бы одну запись `checks` с выполненным действием и ссылкой либо описанием доказательства. При расширении охвата добавьте пункт вместе с его проверками. В `findings` запишите замечания, места и ограничения либо явно укажите, что замечаний нет. Выберите `pass`, `fail` или `inconclusive`.
+3. Ответственный проверяет, кто выполнил ревью, в каком контексте оно было выполнено и какой отчёт получился. Если ответственный сам выполняет независимое ревью, в контексте обе роли могут ссылаться на него. Оба идентификатора должны отсутствовать среди участников изменений. Запуск `review-sign` означает подтверждение происхождения и содержания отчёта. Команда ставит одну отдельную подпись OpenSSH над каноническими байтами конверта утверждения с SHA-256 и временем подтверждения, проверяет её по доверенному ключу и выводит переносимый JSON со встроенной отдельной подписью.
+4. Передайте только `bundle.json`. Получатель запускает `review-verify` с контекстом, реестром и текущим временем из своих доверенных источников. Положительный итог даёт `applicable` и код 0. Подписанные `fail` и `inconclusive` сохраняют свой итог и дают `hold` и код 1. При ошибке проверки CLI возвращает `hold` с кодом причины.
+
+Время задаётся целыми секундами Unix. Момент подтверждения должен лежать между началом окна и моментом проверки включительно. Сам момент проверки должен предшествовать концу окна. Новая ревизия, состав авторов, проект, коммит, охват или срок меняют digest контекста и требуют нового отчёта и подписи. Используйте отдельную ревизию для каждого нового задания, в том числе для нового комплекта исходных материалов по тому же коммиту.
+
+Локальный вывод `trust: local-review` относится к переданным данным. Актуальный статус GitHub, полноту списка участников, фактическое исполнение действий и свежесть контекста работы устанавливает доверенная сторона. Контекст этой поставки фиксирует target и ревизию задания. Diff, base, план и нормативные материалы ответственный сверяет в процессе ручной приёмки.
+
+### Демо с временным ключом
+
+Весь блок выполняется в POSIX-совместимой оболочке из корня репозитория.
+
+```sh
+set -eu
+demo=$(mktemp -d)
+trap 'rm -rf "$demo"' EXIT
+ssh-keygen -q -t ed25519 -N '' -C demo -f "$demo/key"
+python3 -B - "$demo" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+directory = Path(sys.argv[1])
+context = {
+    "version": 1,
+    "project": "demo:engineering-harness",
+    "target": {"algorithm": "git-sha1", "oid": "a" * 40},
+    "revision": "demo-1",
+    "authors": ["demo-author"],
+    "reviewer": "demo-owner",
+    "approver": "demo-owner",
+    "required_scope": ["toolkit"],
+    "valid_from": 1700000000,
+    "valid_until": 1700000200,
+}
+public_key = " ".join((directory / "key.pub").read_text().split()[:2])
+keys = {"version": 1, "entries": {
+    "demo-owner": {"role": "review-approver", "public_key": public_key},
+}}
+for name, data in (("context", context), ("keys", keys)):
+    (directory / f"{name}.json").write_text(json.dumps(data))
+PY
+python3 -B -m toolkit review-template --context "$demo/context.json" > "$demo/report.json"
+python3 -B - "$demo/report.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+report = json.loads(path.read_text())
+report["review"]["checks"][0].update(action="Ran synthetic smoke check", evidence="Demo result OK")
+report["review"].update(findings="No findings in synthetic review", verdict="pass")
+path.write_text(json.dumps(report, indent=2))
+PY
+python3 -B -m toolkit review-sign "$demo/report.json" --context "$demo/context.json" \
+  --keys "$demo/keys.json" --key "$demo/key" --at 1700000100 > "$demo/bundle.json"
+rm "$demo/key"
+mkdir "$demo/received"
+cp "$demo/bundle.json" "$demo/received/bundle.json"
+python3 -B -m toolkit review-verify "$demo/received/bundle.json" --context "$demo/context.json" \
+  --keys "$demo/keys.json" --at 1700000150
+if python3 -B -m toolkit review-verify "$demo/received/bundle.json" --context "$demo/context.json" \
+  --keys "$demo/keys.json" --at 1700000200
+then
+  exit 1
+fi
+```
+
+Первая проверка даёт `applicable`, вторая даёт `hold` с кодом `stale`. Тесты старых команд и ручного ревью запускаются одной командой `python3 -B -m unittest -v`.
