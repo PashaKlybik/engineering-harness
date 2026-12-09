@@ -22,6 +22,8 @@ def commands(subparsers):
             command.add_argument("--provider", choices=("codex", "claude"), default="codex")
             command.add_argument("--codex-auth")
             command.add_argument("--claude-auth")
+            command.add_argument("--codex-bin", help="absolute path to the Codex executable")
+            command.add_argument("--claude-bin", help="absolute path to the Claude Code executable")
             command.add_argument("--go-mod-cache", help="operator-owned read-only module cache for checks")
             command.add_argument("--publish", action="store_true")
             command.add_argument("--owner-acceptance")
@@ -62,9 +64,10 @@ def main(args):
                       "profile_digest": digest(profile)}
             if args.command == "team-select":
                 result["card_digest"] = digest(team_plan.select(plan, profile, args.card))
-    except (Rejection, OSError) as error:
+    except Exception as error:
         issue = ({"code": error.code, "subject": error.subject} if isinstance(error, Rejection)
-                 else {"code": "filesystem_error", "subject": type(error).__name__})
+                 else {"code": "filesystem_error" if isinstance(error, OSError) else "adapter_error",
+                       "subject": type(error).__name__})
         result = {"version": 1, "status": "blocked", "issue": issue}
     sys.stdout.buffer.write(canonical(result) + b"\n")
     return int(result["status"] != "passed")

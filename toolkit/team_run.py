@@ -20,6 +20,11 @@ def branch_for(key):
     return "pilot/" + key.lower()
 
 
+def check_statuses(ids, checks):
+    return [{"check": name, "status": result["status"], "exit_code": result["exit_code"]}
+            for name, result in zip(ids, checks)]
+
+
 def outside(path, source):
     path = Path(path).resolve()
     require(not path.is_relative_to(source.root), "untrusted_location", str(path))
@@ -71,6 +76,8 @@ class Journal:
                     rows.append(f"- {label} {entry[key]}")
             if entry.get("issue"):
                 rows.append(f"- Причина {entry['issue']['code']}")
+            for previous in entry.get("closed_prs", []):
+                rows.append(f"- Закрытая попытка {previous['pr']}")
             rows.append("")
         rows += ["[Журнал и ссылки на доказательства](report.json)", ""]
         (self.path / "report.md").write_text("\n".join(rows), encoding="utf-8")
@@ -83,7 +90,7 @@ class Journal:
         self.write()
         try:
             result = operation()
-        except (Rejection, KeyboardInterrupt, OSError, ValueError, KeyError):
+        except (Exception, KeyboardInterrupt):
             event["status"] = "blocked"
             raise
         else:
@@ -114,8 +121,13 @@ class PilotRun:
         self.github = GitHub(profile["repository"], source.root, profile["branch"])
         authentication = {provider: outside(path, source) for provider, path in
                           (("codex", args.codex_auth), ("claude", args.claude_auth)) if path}
+        binaries = {}
+        for provider, path in (("codex", args.codex_bin), ("claude", args.claude_bin)):
+            if path:
+                require(Path(path).is_absolute(), "invalid_provider_path", provider)
+                binaries[provider] = outside(path, source)
         self.sandbox = Sandbox(authentication, outside(args.go_mod_cache, source)
-                               if args.go_mod_cache else None)
+                               if args.go_mod_cache else None, binaries)
         require(not args.publish or profile["publish"], "publication_not_allowed", "trusted profile")
 
     def git_remote(self, checkout, *args):
@@ -130,13 +142,38 @@ class PilotRun:
         checkout.git("merge-base", "--is-ancestor", base, tip, failure="base_not_on_target")
         return tip
 
+    def publication(self, key):
+        first = branch_for(key)
+        branch = first
+        closed = []
+        active = None
+        prior_number = 0
+        pr = self.github.find(branch)
+        while pr:
+            number = pr["number"]
+            require(number > prior_number, "invalid_github_response", branch)
+            if pr["state"] == "CLOSED":
+                closed.append({"branch": branch, "pr": pr["url"]})
+            else:
+                require(active is None, "ambiguous_pr", key)
+                active = (branch, pr)
+            prior_number = number
+            branch = f"{first}-retry-{number}"
+            pr = self.github.find(branch)
+        if active:
+            branch, pr = active
+        return branch, pr, closed
+
     def dependency(self, checkout, base, key, entry):
-        pr = self.github.find(branch_for(key))
-        entry["manual_decision"] = pr["url"] if pr else "GitHub " + branch_for(key)
+        branch, pr, _ = self.publication(key)
+        entry["manual_decision"] = pr["url"] if pr else "GitHub " + branch
         require(pr and pr["state"] == "MERGED" and pr["mergeCommit"],
                 "dependency_not_merged", key)
         head = pr["headRefOid"]
-        author = pr["author"]["login"]
+        author = pr.get("author")
+        require(isinstance(author, dict) and isinstance(author.get("login"), str)
+                and author["login"] and pilot._sha(head), "invalid_github_response", branch)
+        author = author["login"]
         approvals = self.github.manual_approvals(pr, head, author)
         require(approvals, "dependency_manual_review_missing", key)
         merge = pr["mergeCommit"]["oid"]
@@ -222,7 +259,12 @@ class PilotRun:
             if card["criticality"] != "ordinary":
                 verdict = self.verdict(reviewer, "probe", candidate, base, {}, phase)
                 require(verdict["verdict"] == "pass", "provider_readiness_blocked", reviewer)
-        pr = phase("lookup_pr", lambda: self.github.find(branch)) if self.args.publish else None
+        pr = None
+        if self.args.publish:
+            branch, pr, closed = phase("lookup_pr", lambda: self.publication(key))
+            entry.update(branch=branch, closed_prs=closed)
+            if branch != branch_for(key):
+                phase("retry_branch", lambda: candidate.git("branch", "-m", branch))
         if pr:
             entry["pr"] = pr["url"]
             require(pr["state"] == "OPEN" and pilot._sha(pr["headRefOid"]),
@@ -231,10 +273,14 @@ class PilotRun:
         if self.args.resume:
             prior_root = outside(self.args.resume, self.source)
             prior = read(prior_root / "report.json")
-            matches = [item for item in prior["cards"] if item["card"] == key]
-            require(prior["plan_digest"] == digest(self.plan) and len(matches) == 1
-                    and pilot._sha(matches[0]["head_sha"]), "resume_mismatch", key)
+            require(isinstance(prior, dict) and isinstance(prior.get("cards"), list)
+                    and all(isinstance(item, dict) for item in prior["cards"]),
+                    "resume_mismatch", key)
+            matches = [item for item in prior["cards"] if item.get("card") == key]
+            require(prior.get("plan_digest") == digest(self.plan) and len(matches) == 1
+                    and pilot._sha(matches[0].get("head_sha")), "resume_mismatch", key)
             head = matches[0]["head_sha"]
+            require(not pr or pr["headRefOid"] == head, "pr_head_changed", branch)
             entry["resumed_from"] = str(prior_root)
             candidate.git("fetch", "--no-tags", str(prior_root / key / "candidate"), head)
             candidate.git("reset", "--hard", head)
@@ -264,7 +310,7 @@ class PilotRun:
         require(observed["status"] == "passed", observed["issue"]["code"] if observed["issue"]
                 else "check_failed", key)
         material = {"base_sha": base, "paths": card["paths"], "acceptance": card["acceptance"],
-                    "checks": observed["checks"]}
+                    "checks": check_statuses(card["checks"], observed["checks"])}
         for role, executor in [("test-agent", provider), *(("reviewer", r) for r in reviewers)]:
             verdict = self.verdict(executor, role, review_checkout, head, material, phase)
             label = role + "-" + executor
@@ -318,7 +364,9 @@ class PilotRun:
                 review_checkout, branch, config, head, pr))
             entry["artifacts"]["pr_checks"] = journal.evidence(directory, "pr-checks", observed)
             template = directory / "github-review.md"
-            template.write_text(pilot.markdown(observed), encoding="utf-8")
+            public_report = {**observed,
+                             "checks": check_statuses(card["checks"], observed["checks"])}
+            template.write_text(pilot.markdown(public_report), encoding="utf-8")
             entry["artifacts"]["github_review"] = str(template)
             require(observed["status"] == "passed", "pr_verification_failed", key)
         entry["status"] = "pr_open" if self.args.publish else "local_passed"
@@ -354,7 +402,7 @@ def run(args):
                 entry["finished_at"] = utc()
                 journal.write()
             journal.report["status"] = "passed"
-        except (Rejection, KeyboardInterrupt, OSError, ValueError, KeyError) as error:
+        except (Exception, KeyboardInterrupt) as error:
             issue = ({"code": error.code, "subject": error.subject} if isinstance(error, Rejection)
                      else {"code": "interrupted" if isinstance(error, KeyboardInterrupt)
                            else "adapter_error", "subject": type(error).__name__})

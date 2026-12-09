@@ -18,6 +18,17 @@ VERDICT_SCHEMA = json.dumps({"type": "object", "properties": {
     "summary": {"type": "string"}}, "required": ["verdict", "sha", "summary"],
     "additionalProperties": False})
 
+LINUX_PROVIDER = "/toolkit-provider"
+MAC_TEST_TOOLCHAINS = (
+    "/System/Library", "/usr/bin", "/usr/include", "/usr/lib", "/usr/libexec", "/usr/sbin", "/usr/share",
+    "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld",
+    "/bin", "/sbin", "/Library/Apple", "/Library/Developer/CommandLineTools",
+    "/Applications/Xcode.app", "/Library/Frameworks/Python.framework",
+    "/opt/homebrew/bin", "/opt/homebrew/Cellar", "/opt/homebrew/lib", "/opt/homebrew/opt",
+    "/usr/local/bin", "/usr/local/Cellar", "/usr/local/lib", "/usr/local/opt", "/usr/local/go",
+    "/private/var/db/timezone",
+)
+
 
 def process(argv, cwd, env, data=None, timeout=60, diagnostic=None):
     with TemporaryFile() as output:
@@ -65,8 +76,8 @@ def box(root, writable, network, binary=None):
         for path in ("/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"):
             if Path(path).exists():
                 argv += ["--ro-bind", path, path]
-    if binary and not any(binary.is_relative_to(Path(p)) for p in ("/usr", "/bin")):
-        argv += ["--ro-bind", str(binary.parent), str(binary.parent)]
+    if binary:
+        argv += ["--ro-bind", str(binary), LINUX_PROVIDER]
     return argv + ["--bind" if writable else "--ro-bind", str(root), "/work",
                    "--ro-bind", str(root / ".git"), "/work/.git", "--chdir", "/work"]
 
@@ -81,9 +92,10 @@ def native_environment(temporary):
     return env
 
 
-def mac_box(root, temporary, *, writable=False, test=False):
+def mac_box(root, temporary, *, writable=False, test=False, go_mod_cache=None):
     launcher = Path("/usr/bin/sandbox-exec")
     require(launcher.is_file(), "isolation_unavailable", "macOS sandbox-exec")
+    root = root.resolve()
     def boundary(path):
         return "(subpath " + json.dumps(str(path), ensure_ascii=False) + ")"
 
@@ -94,18 +106,22 @@ def mac_box(root, temporary, *, writable=False, test=False):
              "(allow file-write* " + " ".join(writable_paths) + ")",
              "(deny file-write* " + boundary(root / ".git") + ")"]
     if test:
-        # Keep the host toolchain usable while denying access to common credential stores.
-        credentials = (".ssh", ".config/gh", ".codex", ".claude", ".aws", ".kube", ".gnupg", ".docker")
-        protected = [Path.home() / name for name in credentials]
-        rules += ["(deny network*)",
-                  "(deny file-read-data " + " ".join(map(boundary, protected)) + ")"]
+        readable = [root, temporary, *MAC_TEST_TOOLCHAINS]
+        if go_mod_cache is not None:
+            readable.append(go_mod_cache.resolve())
+        # dyld opens the root directory itself at startup.
+        system_files = '(literal "/" "/dev/null" "/dev/random" "/dev/urandom" "/private/etc/localtime")'
+        rules += ["(deny network*)", "(deny mach-lookup)", "(deny file-read-data)",
+                  "(allow file-read-data " + " ".join(map(boundary, readable)) + " " + system_files + ")"]
     return [str(launcher), "-p", " ".join(rules)]
 
 
 class Sandbox:
-    def __init__(self, authentication, go_mod_cache=None):
+    def __init__(self, authentication, go_mod_cache=None, binaries=None):
         self.authentication = authentication
         self.go_mod_cache = go_mod_cache
+        self.binaries = binaries or {}
+        self.checked_binaries = set()
         require(go_mod_cache is None or go_mod_cache.is_dir(), "missing_go_mod_cache", "operator cache")
 
     def check(self, root, argv):
@@ -119,7 +135,7 @@ class Sandbox:
                                GOPROXY="off", GOSUMDB="off")
                     if self.go_mod_cache:
                         env["GOMODCACHE"] = str(self.go_mod_cache)
-                    launcher = mac_box(root, temporary, test=True)
+                    launcher = mac_box(root, temporary, test=True, go_mod_cache=self.go_mod_cache)
                     process(launcher + argv, root, env, timeout=180, diagnostic=observations)
             else:
                 launcher = box(root, True, False)
@@ -135,7 +151,8 @@ class Sandbox:
         try:
             if platform.system() == "Darwin":
                 with TemporaryDirectory(prefix="toolkit-check-") as directory:
-                    launcher = mac_box(root, Path(directory).resolve(), test=True)
+                    launcher = mac_box(root, Path(directory).resolve(), test=True,
+                                       go_mod_cache=self.go_mod_cache)
                     process(launcher + ["/usr/bin/true"], root, {})
             else:
                 process(box(root, False, False) + ["--", "/usr/bin/true"], root, {})
@@ -169,7 +186,7 @@ class Sandbox:
         with TemporaryDirectory(prefix="toolkit-role-") as directory:
             temporary = Path(directory).resolve()
             env = native_environment(temporary)
-            binary = shutil.which(provider, path=env["PATH"])
+            binary = shutil.which(str(self.binaries.get(provider, provider)), path=env["PATH"])
             require(binary, "provider_unavailable", provider)
             if provider == "codex":
                 # Codex applies its own macOS sandbox to tools. Reuse its normal login.
@@ -193,9 +210,11 @@ class Sandbox:
             return process(argv, root, env, prompt.encode(), timeout=900)
 
     def linux_role(self, provider, role, root, prompt):
-        executable = shutil.which(provider)
+        executable = shutil.which(str(self.binaries.get(provider, provider)))
         require(executable, "provider_unavailable", provider)
         binary = Path(executable).resolve()
+        with binary.open("rb") as stream:
+            require(stream.read(4) == b"\x7fELF", "native_provider_required", provider)
         source = self.authentication.get(provider)
         require(source and source.is_file(), "provider_auth_unconfirmed", provider)
         author = role == "author"
@@ -206,9 +225,15 @@ class Sandbox:
             shutil.copyfile(source, auth)
             auth.chmod(0o600)
             argv = box(root, author, True, binary) + ["--bind", directory, "/home/pilot"]
+            if binary not in self.checked_binaries:
+                try:
+                    process(argv + ["--", LINUX_PROVIDER, "--version"], root, {})
+                except Rejection as error:
+                    raise Rejection("provider_preflight_failed", provider) from error
+                self.checked_binaries.add(binary)
             if provider == "codex":
                 argv += ["--setenv", "CODEX_HOME", "/home/pilot/.codex",
-                         "--", str(binary), "--ask-for-approval", "never", "exec",
+                         "--", LINUX_PROVIDER, "--ask-for-approval", "never", "exec",
                          "--ephemeral", "-c", "sandbox_workspace_write.network_access=false",
                          "--sandbox", "workspace-write" if author else "read-only",
                          "--skip-git-repo-check"]
@@ -217,7 +242,7 @@ class Sandbox:
                     argv += ["--output-schema", "/home/pilot/verdict.json"]
                 argv += ["-"]
             else:
-                argv += ["--", str(binary), "--print", "--setting-sources", "user",
+                argv += ["--", LINUX_PROVIDER, "--print", "--setting-sources", "user",
                          "--permission-mode", "acceptEdits" if author else "default",
                          "--tools", "Read,Glob,Grep,Edit,Write" if author else "Read,Glob,Grep",
                          "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
@@ -238,15 +263,21 @@ class GitHub:
         fields = ("url,number,state,headRefOid,headRefName,headRepositoryOwner,"
                   "isCrossRepository,mergeCommit,author")
         items = json.loads(self.gh("pr", "list", "--repo", self.repo, "--base", self.base,
-                                   "--head", branch, "--state", "all", "--json", fields))
-        require(len(items) <= 1, "ambiguous_pr", branch)
-        if items:
-            item = items[0]
-            require(not item["isCrossRepository"] and item["headRefName"] == branch
-                    and item["headRepositoryOwner"]["login"].lower() ==
-                    self.repo.split("/")[0].lower(), "wrong_pr_source", branch)
-            return item
-        return None
+                                   "--head", branch, "--state", "all", "--limit", "100",
+                                   "--json", fields))
+        require(isinstance(items, list) and len(items) < 100, "invalid_github_response", branch)
+        owner = self.repo.split("/")[0].lower()
+        for item in items:
+            require(isinstance(item, dict) and type(item.get("number")) is int and item["number"] > 0
+                    and item.get("state") in ("OPEN", "CLOSED", "MERGED"),
+                    "invalid_github_response", branch)
+            source = item.get("headRepositoryOwner")
+            require(item.get("isCrossRepository") is False and item.get("headRefName") == branch
+                    and isinstance(source, dict) and isinstance(source.get("login"), str)
+                    and source["login"].lower() == owner, "wrong_pr_source", branch)
+        active = [item for item in items if item["state"] != "CLOSED"]
+        require(len(active) <= 1, "ambiguous_pr", branch)
+        return active[0] if active else max(items, key=lambda item: item["number"], default=None)
 
     def manual_approvals(self, pr, head, author):
         endpoint = "repos/%s/pulls/%d/reviews" % (self.repo, pr["number"])

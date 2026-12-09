@@ -65,11 +65,15 @@ class FixtureSandbox:
     def role(self, provider, role, root, prompt):
         if mode == "interrupted":
             raise Rejection("interrupted", "synthetic provider")
+        if mode == "adapter-error":
+            raise TypeError("synthetic adapter error")
         payload = parse(prompt.rsplit("\\n", 1)[-1].encode())
         if role == "author":
             path = "outside.txt" if mode == "outside" else payload["paths"][0]
             (root / path).write_text("wrong" if mode == "failed" else "after")
             return None
+        if mode == "private-output":
+            assert payload["checks"] == [{"check": "test", "exit_code": 0, "status": "passed"}]
         return {"sha": payload["sha"] if mode != "wrong-verdict" else "0" * 40,
                 "verdict": "pass", "summary": "synthetic verdict"}
 
@@ -210,11 +214,45 @@ class TeamPilotTests(unittest.TestCase):
 
     def test_failures_preserve_evidence(self):
         for mode, code in (("outside", "outside_paths"), ("failed", "check_failed"),
-                           ("interrupted", "interrupted"), ("wrong-verdict", "invalid_role_verdict")):
+                           ("interrupted", "interrupted"), ("wrong-verdict", "invalid_role_verdict"),
+                           ("adapter-error", "adapter_error")):
             with self.subTest(mode=mode):
                 result = self.run_cards("T-12", mode=mode)
                 self.assertEqual(result["issue"]["code"], code)
-                self.assertTrue(Path(result["evidence"], "report.json").is_file())
+                evidence = Path(result["evidence"])
+                self.assertEqual(json.loads((evidence / "report.json").read_text())["status"], "blocked")
+                self.assertTrue(result["finished_at"])
+                self.assertTrue((evidence / "report.md").is_file())
+                self.assertFalse((evidence.parent / ".active").exists())
+
+    def test_check_output_stays_in_private_evidence(self):
+        private_message = "synthetic private output"
+        self.profile["commands"]["test"][2] += f"; print({private_message!r})"
+        result = self.run_cards("T-12", mode="private-output", options=("--publish",))
+        self.assertEqual(result["status"], "passed")
+        artifacts = result["cards"][0]["artifacts"]
+        private = json.loads(Path(artifacts["pr_checks"]).read_text())
+        self.assertIn(private_message, private["checks"][0]["stdout"])
+        public = Path(artifacts["github_review"]).read_text()
+        self.assertNotIn(private_message, public)
+        self.assertIn('"exit_code": 0', public)
+
+    def test_github_pr_lookup_preserves_closed_history(self):
+        from .team_adapters import GitHub
+        from .strict_json import Rejection
+
+        github = GitHub("fixture/pilot", self.repo, "develop")
+        branch = "pilot/t-12"
+        item = {"isCrossRepository": False, "headRefName": branch,
+                "headRepositoryOwner": {"login": "fixture"}}
+        closed = [{**item, "number": n, "state": "CLOSED"} for n in (1, 2)]
+        active = {**item, "number": 3, "state": "OPEN"}
+        with patch.object(github, "gh", return_value=json.dumps(closed).encode()):
+            self.assertEqual(github.find(branch), closed[-1])
+        with patch.object(github, "gh", return_value=json.dumps([*closed, active]).encode()):
+            self.assertEqual(github.find(branch), active)
+        with patch.object(github, "gh", return_value=b"null"), self.assertRaises(Rejection):
+            github.find(branch)
 
     def test_contract_without_approval(self):
         self.plan["cards"]["T-12"].update(kind="contract", contract="contract-v1")
@@ -246,16 +284,35 @@ class TeamPilotTests(unittest.TestCase):
 
     def test_squash_dependency_requires_exact_manual_approval_and_updated_base(self):
         first = self.run_cards("T-12", options=("--publish",))
-        head = first["cards"][0]["head_sha"]
+        registry_path = self.remote / "fixture-prs.json"
+        registry = json.loads(registry_path.read_text())
+        registry["pilot/t-12"]["state"] = "CLOSED"
+        registry_path.write_text(json.dumps(registry))
+        retry = self.run_cards("T-12", options=("--publish",))
+        first_card, retry_card = first["cards"][0], retry["cards"][0]
+        self.assertEqual(retry_card["branch"], "pilot/t-12-retry-1")
+        self.assertEqual(retry_card["closed_prs"], [{"pr": first_card["pr"], "branch": "pilot/t-12"}])
+        self.assertNotEqual(first_card["pr"], retry_card["pr"])
+        self.assertEqual(self.git("--git-dir", str(self.remote), "rev-parse", "pilot/t-12"),
+                         first_card["head_sha"])
+        resumed = self.run_cards("T-12", options=("--publish",))
+        self.assertEqual(resumed["cards"][0]["pr"], retry_card["pr"])
+        registry = json.loads(registry_path.read_text())
+        registry["pilot/t-12"]["state"] = "OPEN"
+        registry_path.write_text(json.dumps(registry))
+        ambiguous = self.run_cards("T-12", options=("--publish",))
+        self.assertEqual(ambiguous["issue"]["code"], "ambiguous_pr")
+        registry["pilot/t-12"]["state"] = "CLOSED"
+        registry_path.write_text(json.dumps(registry))
+        head = retry_card["head_sha"]
         tree = self.git("--git-dir", str(self.remote), "rev-parse", head + "^{tree}")
         merge = self.git("--git-dir", str(self.remote), "-c", "user.name=Fixture",
                          "-c", "user.email=fixture@example.invalid", "commit-tree", tree,
                          "-p", self.base, "-m", "Squash T-12")
         self.git("--git-dir", str(self.remote), "update-ref", "refs/heads/develop", merge)
         self.git("fetch", str(self.remote), "develop")
-        registry_path = self.remote / "fixture-prs.json"
         registry = json.loads(registry_path.read_text())
-        pr = registry["pilot/t-12"]
+        pr = registry[retry_card["branch"]]
         pr.update(state="MERGED", mergeCommit={"oid": merge}, author={"login": "fixture-author"})
         registry_path.write_text(json.dumps(registry))
         card = self.plan["cards"]["T-13"]
@@ -270,6 +327,7 @@ class TeamPilotTests(unittest.TestCase):
         card["base_sha"] = merge
         result = self.run_cards("T-13", options=("--publish",))
         self.assertEqual(result["cards"][0]["dependencies"][0]["merge_sha"], merge)
+        self.assertEqual(result["cards"][0]["dependencies"][0]["pr"], retry_card["pr"])
         self.assertEqual(result["cards"][0]["status"], "pr_open")
 
     def test_financial_critical_requires_owner_decision_for_reviewed_sha(self):
@@ -297,6 +355,33 @@ class TeamPilotTests(unittest.TestCase):
             observed = json.loads(Path(entry["artifacts"]["pr_checks"]).read_text())
             self.assertEqual(observed["head_sha"], entry["head_sha"])
             self.assertEqual(observed["pr_url"], entry["pr"])
+
+    def test_linux_provider_requires_native_binary_and_probes_before_work(self):
+        from .team_adapters import LINUX_PROVIDER, Sandbox, box
+        from .strict_json import Rejection
+
+        binary = self.directory / "provider"
+        auth = self.directory / "auth.json"
+        auth.write_text("{}")
+        binary.write_bytes(b"#!/bin/sh\n")
+        binary.chmod(0o700)
+        sandbox = Sandbox({"codex": auth}, binaries={"codex": binary})
+        with self.assertRaisesRegex(Rejection, "native_provider_required"):
+            sandbox.linux_role("codex", "author", self.repo, "author")
+        binary.write_bytes(b"\x7fELF")
+        with patch("toolkit.team_adapters.shutil.which", return_value=str(binary)):
+            launcher = box(self.repo, True, True, binary)
+            self.assertIn(["--ro-bind", str(binary), LINUX_PROVIDER],
+                          [launcher[i:i + 3] for i, item in enumerate(launcher) if item == "--ro-bind"])
+            with patch("toolkit.team_adapters.process", side_effect=Rejection("process_failed", "fixture")):
+                with self.assertRaisesRegex(Rejection, "provider_preflight_failed"):
+                    sandbox.linux_role("codex", "author", self.repo, "author")
+            with patch("toolkit.team_adapters.process", return_value=b"") as process:
+                sandbox.linux_role("codex", "author", self.repo, "author")
+                sandbox.linux_role("codex", "author", self.repo, "author")
+        self.assertEqual(process.call_count, 3)
+        self.assertEqual(process.call_args_list[0].args[0][-2:], [LINUX_PROVIDER, "--version"])
+        self.assertEqual(process.call_args_list[1].args[3], b"author")
 
     @unittest.skipUnless(os.environ.get("TOOLKIT_TEST_BWRAP"), "explicit Bubblewrap trial")
     def test_real_bubblewrap_runner(self):
@@ -328,8 +413,21 @@ class TeamPilotTests(unittest.TestCase):
         sandbox = Sandbox({})
         sandbox.preflight(self.repo)
         check = sandbox.check(self.repo, [sys.executable, "-c", "print('observed')"])
-        self.assertEqual((check['status'], check['exit_code']), ('passed', 0))
+        self.assertEqual((check['status'], check['exit_code']), ('passed', 0), check)
         self.assertIn('observed', check['output'])
+        private = self.directory.resolve() / "operator-private.txt"
+        private.write_text("synthetic private data")
+        cache = self.directory.resolve() / "operator-cache"
+        cache.mkdir()
+        (cache / "module.txt").write_text("synthetic module")
+        check = Sandbox({}, cache).check(self.repo, [sys.executable, "-c",
+            "from pathlib import Path; import os, sys; "
+            "assert Path('one.txt').read_text() == 'before'; "
+            "assert Path(os.environ['GOMODCACHE'], 'module.txt').read_text() == 'synthetic module'; "
+            "\ntry: Path(sys.argv[1]).read_text()"
+            "\nexcept PermissionError: pass"
+            "\nelse: raise AssertionError('read outside fixture was permitted')", str(private)])
+        self.assertEqual(check["status"], "passed", check)
         scratch = self.directory.resolve() / "role-scratch"
         scratch.mkdir()
         root = self.repo.resolve()
