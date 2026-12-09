@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from . import VERSION, core, pilot
+from . import VERSION, core, pilot, team_cli
 from .strict_json import MAX_BYTES, Rejection, canonical, read
 
 
@@ -31,7 +31,10 @@ def main():
             command.add_argument("--pr-url", required=True)
             command.add_argument("--format", choices=("json", "markdown"), default="json")
 
+    team_cli.commands(commands)
     args = parser.parse_args()
+    if args.command.startswith("team-"):
+        return team_cli.main(args)
     is_pilot = args.command in ("pilot-prepare", "pilot-verify")
     try:
         if args.command == "pilot-prepare":

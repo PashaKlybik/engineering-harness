@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "revision": "8d3f0e90f5d53ece63e2390ad999674900210d03",
+  "repository": "PashaKlybik/pool-v2",
+  "branch": "develop",
+  "components": {
+    "pool-v2": [
+      "services",
+      "pkg",
+      "tests",
+      "deploy",
+      "docs",
+      "go.mod",
+      "go.sum",
+      "README.md"
+    ]
+  },
+  "commands": {
+    "test": [
+      "make",
+      "test"
+    ],
+    "test-integration": [
+      "make",
+      "test-integration"
+    ]
+  },
+  "required": [
+    "test"
+  ],
+  "integration": [
+    "test-integration"
+  ],
+  "contract_paths": [
+    "pkg/contract",
+    "services/api/pkg/contract"
+  ],
+  "contracts": {},
+  "publish": true
+}
