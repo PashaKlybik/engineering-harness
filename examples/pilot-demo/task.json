@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "task": "Change only format_label so it trims surrounding whitespace from the name while preserving internal spaces and the Label: prefix.",
+  "base_sha": null,
+  "paths": ["format_label.py"],
+  "acceptance": [
+    "The prefix and empty-name behavior stay the same.",
+    "Surrounding spaces and tabs are removed. Internal spaces are preserved."
+  ],
+  "checks": [
+    ["python3", "-B", "-m", "unittest", "discover", "-v"],
+    ["python3", "-B", "-c", "from format_label import format_label; actual = format_label('  apple  pie\\t'); assert actual == 'Label: apple  pie', repr(actual)"]
+  ]
+}
