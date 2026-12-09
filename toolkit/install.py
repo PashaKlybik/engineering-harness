@@ -2,7 +2,7 @@
 
 import argparse
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 
 def main():
@@ -11,9 +11,11 @@ def main():
     args = parser.parse_args()
     source = Path(__file__).resolve().parent
     with ZipFile(args.destination, "x") as archive:
-        archive.writestr("__main__.py", "import sys\nfrom toolkit.__main__ import main\nsys.exit(main())\n")
+        # ZipInfo uses a fixed timestamp, so identical sources produce identical archives.
+        archive.writestr(ZipInfo("__main__.py"),
+                         "import sys\nfrom toolkit.__main__ import main\nsys.exit(main())\n")
         for name in ("__init__.py", "__main__.py", "core.py", "strict_json.py", "pilot.py"):
-            archive.writestr(f"toolkit/{name}", (source / name).read_bytes())
+            archive.writestr(ZipInfo(f"toolkit/{name}"), (source / name).read_bytes())
 
 
 if __name__ == "__main__":
