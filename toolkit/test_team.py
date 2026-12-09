@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from .strict_json import digest
 
@@ -190,7 +191,8 @@ class TeamPilotTests(unittest.TestCase):
         registry = json.loads(git_registry.read_text())
         candidate = Path(first["evidence"], "T-12", "candidate")
         self.git("-C", str(candidate), "-c", "user.name=Fixture",
-                 "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-qm", "new head")
+                 "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+                 "commit", "--allow-empty", "-qm", "new head")
         changed = self.git("-C", str(candidate), "rev-parse", "HEAD")
         self.git("-C", str(candidate), "push", str(self.remote), changed + ":refs/heads/pilot/t-12")
         self.git("--git-dir", str(self.remote), "update-ref", "refs/pull/1/head", changed)
@@ -219,6 +221,21 @@ class TeamPilotTests(unittest.TestCase):
         result = self.run_cards("T-12")
         self.assertEqual(result["issue"]["code"], "contract_unconfirmed")
         self.assertEqual(len(result["cards"][0]["phases"]), 1)
+
+    def test_claude_transport_metadata_is_not_part_of_the_verdict(self):
+        from .team_adapters import Sandbox
+        from .strict_json import Rejection
+
+        verdict = {"verdict": "pass", "sha": self.base, "summary": "Observed"}
+        response = {"is_error": False, "total_cost_usd": 0.003, "structured_output": verdict}
+        sandbox = Sandbox({})
+        with patch("toolkit.team_adapters.platform.system", return_value="Darwin"):
+            with patch.object(sandbox, "native_role", return_value=json.dumps(response).encode()):
+                self.assertEqual(sandbox.role("claude", "reviewer", self.repo, "review"), verdict)
+            response["structured_output"] = {**verdict, "summary": 0.5}
+            with patch.object(sandbox, "native_role", return_value=json.dumps(response).encode()):
+                with self.assertRaises(Rejection):
+                    sandbox.role("claude", "reviewer", self.repo, "review")
 
     def test_series_stops_at_dependency(self):
         self.plan["cards"]["T-13"]["dependencies"] = ["T-12"]
@@ -301,6 +318,31 @@ class TeamPilotTests(unittest.TestCase):
                              "from pathlib import Path; "
                              "assert Path('one.txt').read_text() == 'before'"])
         self.assertEqual(check["status"], "passed")
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.environ.get("TOOLKIT_TEST_MACOS"),
+                         "explicit macOS sandbox trial")
+    def test_real_macos_runner(self):
+        from .team_adapters import Sandbox, mac_box, process
+        from .strict_json import Rejection
+
+        sandbox = Sandbox({})
+        sandbox.preflight(self.repo)
+        check = sandbox.check(self.repo, [sys.executable, "-c", "print('observed')"])
+        self.assertEqual((check['status'], check['exit_code']), ('passed', 0))
+        self.assertIn('observed', check['output'])
+        scratch = self.directory.resolve() / "role-scratch"
+        scratch.mkdir()
+        root = self.repo.resolve()
+        write = [sys.executable, "-c", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()"]
+        with self.assertRaises(Rejection):
+            process(mac_box(root, scratch) + write + [str(root / "read-only.txt")], root, os.environ)
+        process(mac_box(root, scratch, writable=True) + write + [str(root / "permitted.txt")],
+                root, os.environ)
+        with self.assertRaises(Rejection):
+            process(mac_box(root, scratch, writable=True) + write + [str(root / ".git/protected")],
+                    root, os.environ)
+        self.assertTrue((root / "permitted.txt").is_file())
+        self.assertFalse((root / ".git/protected").exists())
 
     @unittest.skipUnless(os.environ.get("TOOLKIT_LIVE_CODEX_AUTH"), "explicit live Codex trial")
     def test_live_codex_adapter(self):

@@ -108,7 +108,8 @@ class PilotRun:
         self.remote = "https://github.com/" + profile["repository"] + ".git"
         origin = source.git("remote", "get-url", "origin").decode().strip()
         require(origin in (self.remote, self.remote[:-4],
-                           "git@github.com:" + profile["repository"] + ".git"),
+                           "git@github.com:" + profile["repository"] + ".git",
+                           "ssh://git@github.com/" + profile["repository"] + ".git"),
                 "wrong_origin", profile["repository"])
         self.github = GitHub(profile["repository"], source.root, profile["branch"])
         authentication = {provider: outside(path, source) for provider, path in
@@ -267,10 +268,11 @@ class PilotRun:
         for role, executor in [("test-agent", provider), *(("reviewer", r) for r in reviewers)]:
             verdict = self.verdict(executor, role, review_checkout, head, material, phase)
             label = role + "-" + executor
-            # Keep raw provider prose and test output outside the persisted report.
+            # Keep the short actionable reason in private evidence, separate from the run index.
             entry["artifacts"][label] = journal.evidence(
                 directory, label, {"sha": head, "provider": executor, "role": role,
-                                   "verdict": verdict["verdict"]})
+                                   "verdict": verdict["verdict"],
+                                   "summary": " ".join(verdict["summary"].split())[:1200]})
             require(verdict["verdict"] == "pass", "independent_review_blocked", label)
         if card["criticality"] == "financial-critical":
             entry["manual_decision"] = "owner acceptance for " + head
@@ -285,11 +287,14 @@ class PilotRun:
                 require(entry.get("resumed_from"), "owner_acceptance_requires_prior_reviews", head)
                 prior_entry = matches[0]
                 required = {"reviewer-codex", "reviewer-claude"}
-                require(prior_entry["status"] in ("local_passed", "blocked") and all(
-                    read(prior_root / key / (label + ".json")) ==
-                    {"sha": head, "provider": label.removeprefix("reviewer-"),
-                     "role": "reviewer", "verdict": "pass"} for label in sorted(required)
-                ), "prior_reviews_missing", head)
+                require(prior_entry["status"] in ("local_passed", "blocked"),
+                        "prior_reviews_missing", head)
+                for label in sorted(required):
+                    evidence = read(prior_root / key / (label + ".json"))
+                    expected = {"sha": head, "provider": label.removeprefix("reviewer-"),
+                                "role": "reviewer", "verdict": "pass"}
+                    require(isinstance(evidence, dict) and expected.items() <= evidence.items(),
+                            "prior_reviews_missing", head)
                 entry["artifacts"]["owner_acceptance"] = journal.evidence(directory, "owner-acceptance", approval)
             if card["kind"] == "contract":
                 require(phase("recheck_contract", contract_status) == entry["contract_status_sha"],
@@ -312,6 +317,9 @@ class PilotRun:
             observed = phase("pilot-verify", lambda: self.verify_pr(
                 review_checkout, branch, config, head, pr))
             entry["artifacts"]["pr_checks"] = journal.evidence(directory, "pr-checks", observed)
+            template = directory / "github-review.md"
+            template.write_text(pilot.markdown(observed), encoding="utf-8")
+            entry["artifacts"]["github_review"] = str(template)
             require(observed["status"] == "passed", "pr_verification_failed", key)
         entry["status"] = "pr_open" if self.args.publish else "local_passed"
 

@@ -5,14 +5,13 @@
   "branch": "develop",
   "components": {
     "pool-v2": [
-      "cmd",
-      "internal",
+      "services",
       "pkg",
-      "api",
-      "proto",
-      "test",
       "tests",
+      "deploy",
       "docs",
+      "go.mod",
+      "go.sum",
       "README.md"
     ]
   },
@@ -33,8 +32,8 @@
     "test-integration"
   ],
   "contract_paths": [
-    "api",
-    "proto"
+    "pkg/contract",
+    "services/api/pkg/contract"
   ],
   "contracts": {},
   "publish": true

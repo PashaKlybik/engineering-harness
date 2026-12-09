@@ -22,7 +22,7 @@ python3 /absolute/operator/toolkit.pyz team-select --plan /absolute/operator/pla
 
 Запрос в Codex или Claude Code:
 
-> Возьми карточку T-12 и проведи до PR. Используй Toolkit, внешние plan.json и profile.json в /absolute/operator, проект /absolute/project и evidence /absolute/operator/evidence. Разрешаю открыть PR только для этой карточки. Используй Codex с выданным для пилота файлом входа /absolute/operator/codex-auth.json.
+> Возьми карточку T-12 и проведи до PR. Используй Toolkit, внешние plan.json и profile.json в /absolute/operator, проект /absolute/project и evidence /absolute/operator/evidence. Разрешаю открыть PR только для этой карточки. Запусти её с провайдером текущего чата.
 
 Для первой недели запускайте ровно одну выбранную карточку. Для второй скажите, например, «Проведи T-12, T-15, T-18 в таком порядке». Только список из запроса передаётся в команду. Если ещё требуется ручной merge зависимости, попытка остановится, а оставшиеся карточки получат `not_started`. После merge явно выберите оставшиеся карточки и укажите новый утверждённый базовый SHA для зависящей карточки, содержащий merge SHA. Если повторяете ещё открытую карточку, Toolkit сверит её существующий PR и использует его повторно. Для повторной локальной проверки того же кандидата передайте `--resume /absolute/operator/evidence/run-…`.
 
@@ -30,7 +30,7 @@ python3 /absolute/operator/toolkit.pyz team-select --plan /absolute/operator/pla
 python3 /absolute/operator/toolkit.pyz team-run \
   --repo /absolute/project --plan /absolute/operator/plan.json \
   --profile /absolute/operator/profile.json --evidence /absolute/operator/evidence \
-  --codex-auth /absolute/operator/codex-auth.json --publish T-12
+  --provider codex --publish T-12
 ```
 
 Без `--publish` одна карточка проходит локальную цепочку и оставляет SHA и доказательства. С флагом и разрешением профиля запускается публикация после проверок. Используются `gh` и авторизация оператора, а push адресован только `pilot/t-12` в репозитории профиля. При существующей ветке с другим SHA будет `blocked`, ссылку и причины смотрите в отчёте. Если push состоялся, а PR отсутствует, повторите с `--resume` и тем же кандидатом. Люди сверяют актуальный SHA в GitHub, оставляют Approve и выполняют merge сами.
@@ -58,7 +58,7 @@ python3 -c 'from toolkit.strict_json import digest, read; import sys; print(dige
       "version": 1,
       "revision": "3333333333333333333333333333333333333333",
       "goal": "Отклонять нулевое значение лимита",
-      "paths": ["internal/config/config.go", "internal/config/config_test.go"],
+      "paths": ["services/api/internal/app/validation/limits.go", "services/api/internal/app/validation/limits_test.go"],
       "acceptance": ["Ноль отклоняется. Положительное значение принимается. Оба случая покрыты тестом."],
       "checks": ["test"],
       "dependencies": [],
@@ -85,8 +85,8 @@ python3 -c 'from toolkit.strict_json import digest, read; import sys; print(dige
 
 ## Границы и сбор результатов
 
-- Локальный адаптер поддерживает Linux с Bubblewrap и пользовательскими namespaces. На macOS для него нужна подготовленная Linux VM, либо команда использует отдельные CLI и проектные skills для ручного процесса. Нужны Python 3.10+, Git, установленные noninteractive CLI и разрешённые сетевые маршруты к провайдеру. Toolkit проверяет запуск Bubblewrap перед работой. Рабочие деревья и журнал находятся в каталоге попытки. Сам checkout разработчика служит источником Git-объектов.
-- Codex получает `workspace-write` для авторского сеанса и `read-only` для независимых ролей. Claude Code использует print mode, author `acceptEdits` и явный список Read/Glob/Grep/Edit/Write, независимые роли только Read/Glob/Grep. Укажите выделенный файл авторизации CLI `--codex-auth` или `--claude-auth`, для Claude как `.credentials.json` файлового режима Linux. Учётка оболочки с интеграциями, произвольные MCP, GitHub токены и глобальные настройки проекта не копируются. Сеть для обращения модели к провайдеру должна быть разрешена только в подготовленной среде без чувствительных сервисов. Перед рабочим пилотом команда подтверждает работоспособность своей схемы входа и границ на синтетическом репозитории.
+- Нужны Python 3.10+, Git, noninteractive CLI и разрешённый доступ к провайдеру. На macOS Toolkit использует обычный вход установленной CLI. Для Claude Code и тестовых команд применяется `sandbox-exec`, для инструментов Codex его штатный режим разрешений. Работайте с доверенным репозиторием. На Linux нужны Bubblewrap, пользовательские namespaces и выделенный файл входа `--codex-auth` или `--claude-auth`. Для Claude это `.credentials.json` файлового режима Linux. Перед рабочим запуском проверьте границы выбранной среды на учебном репозитории.
+- У автора отдельный checkout с разрешённой записью. Codex использует `workspace-write`, Claude Code — `acceptEdits` со списком Read/Glob/Grep/Edit/Write. Test Agent и Reviewer запускаются в свежих сеансах на проверяемом коммите с правами чтения. Тестовые команды выполняются с отключённой сетью. Журнал и рабочие копии находятся в каталоге попытки, исходный checkout разработчика служит источником Git-объектов. Запуск провайдера использует выделенную среду без переменных GitHub и SSH, а операции с GitHub выполняет процесс Toolkit.
 - Локальный отчёт `report.json` хранит попытки, версии, фазовые отметки времени, владельца классификации, PR и SHA. `report.md` годится для короткой передачи результата. Файлы фаз содержат привязанные наблюдения и структурированные verdict. Сбой адаптера означает удержание. Успешный код выхода CLI требует структурированного verdict точного SHA. Прерванную попытку не используйте как положительное свидетельство. Если Toolkit убит извне, оператор проверяет завершение процессов, убирает только оставшийся `.active` в каталоге evidence и создаёт новую попытку.
 - В первую неделю соберите локальный и опубликованный сценарий обычной карточки с Codex. Во вторую проверьте Claude Code отдельно, серию с независимой карточкой и остановку на ручной зависимости. По каждому вмешательству оператор записывает рядом с отчётом время начала и завершения, карточку, SHA, роль, причину, решение и ссылку на доказательство. Из отметок фаз можно вычислить машинное время, из этих записей время вмешательств, из статусов серии частоту пауз. Для критической карточки сначала нужны оба работающих независимых ревью, для OQ-01 ещё и приёмка владельца. Ручной GitHub Approve, merge и выдача доступа остаются за командой.
 
@@ -96,4 +96,4 @@ python3 -c 'from toolkit.strict_json import digest, read; import sys; print(dige
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest toolkit.test_toolkit toolkit.test_pilot toolkit.test_team -v
 ```
 
-Новые тесты используют установленный zipapp и реальные локальные Git-репозитории. Подменены только адаптеры GitHub и провайдера, о чём свидетельствует поле `test_fixture`. Для отдельного теста реального Bubblewrap Runner установите `TOOLKIT_TEST_BWRAP=1`. Опциональная отдельная проверка реального адаптера запускается с `TOOLKIT_LIVE_CODEX_AUTH=/absolute/operator/codex-auth.json` и не публикует PR.
+Новые тесты используют установленный zipapp и реальные локальные Git-репозитории. Подменены только адаптеры GitHub и провайдера, о чём свидетельствует поле `test_fixture`. Для проверки реальной границы локального Runner установите `TOOLKIT_TEST_MACOS=1` на macOS или `TOOLKIT_TEST_BWRAP=1` на Linux. Живой запуск на macOS использует обычный вход CLI, на Linux опциональная проверка Codex принимает `TOOLKIT_LIVE_CODEX_AUTH=/absolute/operator/codex-auth.json`. Для учебной проверки запускайте `team-run` без `--publish`.
