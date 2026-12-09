@@ -1,0 +1,10 @@
+services:
+  probe:
+    image: ${DEMO_IMAGE:-busybox:1.37.0}
+    command: ["sh", "-ec", "mkdir -p /data/www; hostname > /data/www/index.html; exec httpd -f -p 8080 -h /data/www"]
+    ports:
+      - "127.0.0.1::8080"
+    volumes:
+      - data:/data
+volumes:
+  data:

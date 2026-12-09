@@ -1,0 +1,14 @@
+[
+  {"name":"strict","input":{"version":1,"profile":"strict","contract":"approved","key":"demo","code":"a","tests":"a","image":"a","policy":"a"},"expect":"allow"},
+  {"name":"scaffold","change":{"profile":"scaffold","contract":"draft"},"expect":"allow"},
+  {"name":"draft","change":{"contract":"draft"},"expect":"hold_contract"},
+  {"name":"revoked","change":{"contract":"revoked"},"expect":"hold_contract"},
+  {"name":"substituted","change":{"contract":"substituted"},"expect":"hold_contract"},
+  {"name":"repeat","change":{},"expect":"allow"},
+  {"name":"code","change":{"code":"b"},"expect":"allow"},
+  {"name":"tests","change":{"tests":"b"},"expect":"allow"},
+  {"name":"image","change":{"image":"b"},"expect":"allow"},
+  {"name":"policy","change":{"policy":"b"},"expect":"allow"},
+  {"name":"version","change":{"version":2},"expect":"unsupported_version"},
+  {"name":"unknown_profile","change":{"profile":"unknown"},"expect":"invalid_profile"}
+]
