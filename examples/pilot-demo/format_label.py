@@ -2,4 +2,5 @@
 
 
 def format_label(name):
-    return f"Label: {name}"
+    formatted_name = f"{name}".strip()
+    return f"Label: {formatted_name}"
