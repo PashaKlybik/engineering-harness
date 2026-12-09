@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "revision": "8d3f0e90f5d53ece63e2390ad999674900210d03",
+  "repository": "PashaKlybik/pool-v2",
+  "branch": "develop",
+  "components": {
+    "pool-v2": [
+      "cmd",
+      "internal",
+      "pkg",
+      "api",
+      "proto",
+      "test",
+      "tests",
+      "docs",
+      "README.md"
+    ]
+  },
+  "commands": {
+    "test": [
+      "make",
+      "test"
+    ],
+    "test-integration": [
+      "make",
+      "test-integration"
+    ]
+  },
+  "required": [
+    "test"
+  ],
+  "integration": [
+    "test-integration"
+  ],
+  "contract_paths": [
+    "api",
+    "proto"
+  ],
+  "contracts": {},
+  "publish": true
+}

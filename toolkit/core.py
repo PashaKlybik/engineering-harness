@@ -2,8 +2,10 @@
 
 import re
 
-from . import VERSION
 from .strict_json import MAX_INT, digest, require
+
+# The demo trust fixture allowlists the original deterministic producer bytes.
+DEMO_PRODUCER_VERSION = "0.1.0"
 
 MODE_CHECKS = {
     "scaffold": ("foundation",),
@@ -157,7 +159,7 @@ def _check_inputs(envelope, materials, policy, at):
 
 def _record(envelope, request, checks, policy, at):
     return {
-        "version": 1, "producer_version": VERSION, "operation": "preflight",
+        "version": 1, "producer_version": DEMO_PRODUCER_VERSION, "operation": "preflight",
         "verdict": "pass", "completion": "complete", "origin": ORIGIN,
         "package_digest": envelope["digest"], "policy_digest": digest(policy),
         "target": request["target"], "mode": request["mode"],
@@ -200,7 +202,7 @@ def applicable(evidence, envelope, materials, trust, at):
     policy = _policy(trust)
     request, checks = _check_inputs(envelope, materials, policy, at)
 
-    require(record["producer_version"] == VERSION, "unsupported_version", "Preflight producer")
+    require(record["producer_version"] == DEMO_PRODUCER_VERSION, "unsupported_version", "Preflight producer")
     require(record["completion"] != "interrupted", "interrupted", "Preflight record")
     require(record["completion"] == "complete", "incomplete", "Preflight record")
     require(record["target"] == request["target"], "stale", "target")

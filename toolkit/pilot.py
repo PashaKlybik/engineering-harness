@@ -51,13 +51,17 @@ def _task(repo, config_path):
 
 
 class Checkout:
-    def __init__(self, path):
+    def __init__(self, path, *, isolated_git=False):
         self.root = Path(path).resolve()
         # Prevent inherited Git overrides from redirecting operations to another checkout.
         self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         self.env["GIT_OPTIONAL_LOCKS"] = "0"
         self.env["GIT_NO_REPLACE_OBJECTS"] = "1"
         self.env["PYTHONDONTWRITEBYTECODE"] = "1"
+        if isolated_git:
+            self.env["GIT_CONFIG_GLOBAL"] = os.devnull
+            self.env["GIT_CONFIG_SYSTEM"] = os.devnull
+            self.env["GIT_TERMINAL_PROMPT"] = "0"
         top = self.git("rev-parse", "--show-toplevel")
         require(top == os.fsencode(self.root) + b"\n", "invalid_repository",
                 "repo must be a Git worktree root")
@@ -117,10 +121,15 @@ def prepare(repo, config):
     return {"version": 1, "task_config": task, "config_digest": digest(task)}
 
 
-def verify(repo, config, head, pr_url):
+def verify(repo, config, head, pr_url, *, runner=None):
     task = _task(repo, config)
     require(_sha(head), "invalid_input", "full head SHA required")
     require(_PR.fullmatch(pr_url), "invalid_input", "specific GitHub PR URL required")
+    return observe(repo, task, head, pr_url, runner)
+
+
+def observe(repo, task, head, pr_url=None, runner=None):
+    """Observe the same diff and checks locally or against a confirmed PR."""
     base = task["base_sha"]
     report = {"version": 1, "task": task["task"], "config_digest": digest(task),
               "base_sha": base, "head_sha": head, "pr_url": pr_url,
@@ -142,7 +151,7 @@ def verify(repo, config, head, pr_url):
         require(not report["outside_paths"], "outside_paths", "changed files exceed task scope")
         require(changed, "empty_diff", "candidate has no changes")
         for argv in task["checks"]:
-            report["checks"].append(checkout.check(argv))
+            report["checks"].append(runner(checkout.root, argv) if runner else checkout.check(argv))
             checkout.exact_clean(head)
         require(all(check["status"] == "passed" for check in report["checks"]),
                 "check_failed", "one or more checks did not pass")
