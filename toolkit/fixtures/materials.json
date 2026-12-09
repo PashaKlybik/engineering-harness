@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "entries": {
+    "plan": {
+      "revision": "r1",
+      "content": "Implement the demonstration harness check."
+    },
+    "source": {
+      "revision": "r1",
+      "content": "Demonstration target snapshot identifier."
+    },
+    "contract": {
+      "revision": "r1",
+      "content": "The check reports readiness for one exact target."
+    }
+  }
+}

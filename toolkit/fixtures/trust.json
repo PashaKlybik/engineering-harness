@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "kind": "demo",
+  "policy": {
+    "profile_revision": "profile-1",
+    "policy_revision": "policy-1",
+    "status_revision": "status-1",
+    "valid_from": 1700000000,
+    "valid_until": 1700003600,
+    "ttl": 600,
+    "approved_package": "f464e1d0aa0a9b618a575b02353f577673c67018f48610cb54d875d08989d55e",
+    "normative": {
+      "foundation": "approved",
+      "specification": "approved",
+      "contract": "approved"
+    },
+    "dependencies": {
+      "schema": "ready"
+    }
+  },
+  "issued": {
+    "e4a2ac192f7d3cf17a06be9d71c4f8d1c46113183901a2baf924be1a25ea9bcb": "issued"
+  }
+}
