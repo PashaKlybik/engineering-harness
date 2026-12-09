@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "project": "demo-harness",
+  "task": "demo-1",
+  "role": "developer",
+  "purpose": "start-work",
+  "profile_revision": "profile-1",
+  "policy_revision": "policy-1",
+  "status_revision": "status-1",
+  "mode": "function",
+  "plan": {
+    "revision": "plan-1",
+    "goal": "Implement the demonstration harness check.",
+    "scope": [
+      "harness"
+    ],
+    "justification": ""
+  },
+  "target": {
+    "algorithm": "git-sha1",
+    "oid": "0123456789abcdef0123456789abcdef01234567"
+  },
+  "dependencies": [
+    "schema"
+  ],
+  "manifest": {
+    "plan": {
+      "revision": "r1",
+      "digest": "87b208ce0bca95a65145d4625424d458e792f4292de075f99ca5b07a47b2d25c"
+    },
+    "source": {
+      "revision": "r1",
+      "digest": "d3e0de867567b6e3a59dc5af3c49ec18a54a3a1c9e7d375cb14371e63e06de3d"
+    },
+    "contract": {
+      "revision": "r1",
+      "digest": "7ee51b7cd09a5af501f81f3b5d03c81b53564be74b0049942e3c47b7a5ea1176"
+    }
+  }
+}
